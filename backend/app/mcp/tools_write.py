@@ -4,7 +4,7 @@ plant start, edit a container's name/location/irrigation. delete_planting is res
 not_started plantings, and so is most of update_planting — once something is in the ground, chat
 can only move it (to fix where it was recorded) or change its end_date; other edits and removing
 it stay REST/UI-only (see activate_planting for recording that it went in, and complete_planting
-for recording an actual removal). No yard mutations, and
+for recording an actual removal, log_harvest for a picking). No yard mutations, and
 no container resize/create/delete, by design (see the plan's confirmed v1 write scope) — variety,
 category, plant-start, and container-detail writes were added on top of that scope so the garden
 can be maintained from an MCP client.
@@ -35,6 +35,7 @@ from app.mcp.server import mcp_server
 from app.mcp.context import get_mcp_user
 from app.models.category import Category, PlantingSeason
 from app.models.container import Container
+from app.models.event import Event
 from app.models.plant_start import PlantStart
 from app.models.planting import REMOVAL_REASONS, Planting
 from app.models.task import TASK_CATEGORIES, Task
@@ -57,6 +58,7 @@ from app.routers.plantings import (
     _rebalance_plant_start,
     validate_planting_bounds,
 )
+from app.routers.events import VALID_UNITS
 from app.services.localtime import to_utc
 
 VALID_PLANTING_METHODS = {"direct_sow", "transplant", "both"}
@@ -270,6 +272,7 @@ async def create_planting(
     quantity: int | None = None,
     start_id: int | None = None,
     seed_start_date: date | None = None,
+    is_companion: bool = False,
 ) -> dict:
     """Create a new planting — assign a variety to a square (or squares) of a container
     for a date range. Rejects overlaps with existing plantings on the same squares/dates
@@ -278,7 +281,12 @@ async def create_planting(
     variety and have enough remaining, and seed_start_date defaults to that start's
     start_date if not given. seed_start_date (defaulted or explicit) is what
     days_to_harvest is measured from — see the module docstring; start_date is just when
-    it went into this square."""
+    it went into this square.
+
+    Set is_companion for something tucked in around another plant (chives at the base of a
+    tomato): it shares the square instead of being rejected as an overlap, and keeps its own
+    dates and outcome. The bigger, square-filling crop is the main planting; the companion is
+    the one tucked in."""
     async with async_session() as db:
         user = await get_mcp_user(db)
 
@@ -320,6 +328,7 @@ async def create_planting(
                 start_date=start_date,
                 end_date=end_date,
                 tower_level=tower_level,
+                is_companion=is_companion,
             )
             if start_id is not None:
                 consumed_start = await _consume_plant_start(
@@ -349,6 +358,8 @@ async def create_planting(
             planting_method=planting_method,
             quantity=quantity,
             start_id=start_id,
+            is_companion=is_companion,
+            estimated_end_date=end_date,
             status="not_started",
         )
         db.add(planting)
@@ -377,7 +388,7 @@ async def activate_planting(
     the squares are re-checked for overlap. end_date is left unchanged.
 
     If an earlier planting is still in_progress on any of the same squares, this fails and
-    names it. Ask the user why it came out, then retry with previous_removal_reason (one of
+    names it (companions don't count, either way round). Ask the user why it came out, then retry with previous_removal_reason (one of
     harvest_complete, died, pulled_early, pest_disease, other) to complete it as of the
     planting day and plant this in one step."""
     async with async_session() as db:
@@ -447,6 +458,67 @@ async def complete_planting(
 
 
 @mcp_server.tool()
+async def log_harvest(
+    planting_id: int,
+    harvest_date: date | None = None,
+    quantity: int | None = None,
+    unit: str | None = None,
+    notes: str | None = None,
+) -> dict:
+    """Record a picking from a planting. harvest_date defaults to today. Log it even without a
+    quantity: the earliest one becomes the planting's first_harvest_date, which shows how long
+    the crop really took. unit (with a quantity) must be one of: count, lbs, oz, kg, bunches, each.
+
+    This doesn't take the plant out — also call complete_planting if it came out. Works on
+    completed plantings too, for filling in a harvest that wasn't logged at the time."""
+    async with async_session() as db:
+        user = await get_mcp_user(db)
+
+        result = await db.execute(select(Planting).where(Planting.id == planting_id, Planting.user_id == user.id))
+        planting = result.scalar_one_or_none()
+        if not planting:
+            raise ToolError(f"Planting {planting_id} not found")
+        if planting.status == "not_started":
+            raise ToolError("This planting is only planned — activate_planting it before logging a harvest")
+
+        harvested = harvest_date or date.today()
+        if harvested < planting.start_date:
+            raise ToolError("harvest_date must be on or after the planting's start_date")
+        if planting.status == "complete" and harvested > planting.end_date:
+            raise ToolError(f"harvest_date must be on or before it came out ({planting.end_date})")
+        if quantity is not None and quantity <= 0:
+            raise ToolError("quantity must be positive")
+        if unit is not None and unit not in VALID_UNITS:
+            raise ToolError(f"unit must be one of: {', '.join(sorted(VALID_UNITS))}")
+
+        db.add(
+            Event(
+                user_id=user.id,
+                event_type="harvest",
+                date=harvested,
+                container_id=planting.container_id,
+                planting_id=planting.id,
+                variety_id=planting.variety_id,
+                square_x=planting.square_x,
+                square_y=planting.square_y,
+                tower_level=planting.tower_level,
+                quantity=quantity,
+                unit=unit if quantity is not None else None,
+                notes=notes,
+            )
+        )
+        await db.commit()
+
+        result = await db.execute(
+            select(Planting)
+            .options(selectinload(Planting.variety), selectinload(Planting.container))
+            .where(Planting.id == planting.id)
+            .execution_options(populate_existing=True)  # Re-read first_harvest_date
+        )
+        return _planting_dict(result.scalar_one())
+
+
+@mcp_server.tool()
 async def update_planting(
     planting_id: int,
     container_id: int | None = None,
@@ -459,6 +531,7 @@ async def update_planting(
     seed_start_date: date | None = None,
     planting_method: str | None = None,
     quantity: int | None = None,
+    is_companion: bool | None = None,
 ) -> dict:
     """Edit a planting. Only the fields you pass are changed.
 
@@ -469,6 +542,7 @@ async def update_planting(
       kept, and its events, notes, and tasks move with it.
     - Change end_date — e.g. extend a crop that's still producing, or pull in a planned
       removal. Use complete_planting, not this, to record that it actually came out.
+    - Change is_companion — whether it's tucked in around another plant and shares its square.
 
     Only while not_started (planned, nothing in the ground yet): variety_id, start_date,
     seed_start_date, planting_method, quantity. Use activate_planting to mark it planted.
@@ -498,7 +572,7 @@ async def update_planting(
             if passed:
                 raise ToolError(
                     f"Cannot change {', '.join(passed)} on a planting with status "
-                    f"'{planting.status}' via chat — only position and end_date can be edited "
+                    f"'{planting.status}' via chat — only position, end_date and is_companion can be edited "
                     "once it's in the ground."
                 )
 
@@ -509,6 +583,7 @@ async def update_planting(
 
         new_start = start_date or planting.start_date
         new_end = end_date or planting.end_date
+        new_companion = is_companion if is_companion is not None else planting.is_companion
         new_seed_start = seed_start_date if seed_start_date is not None else planting.seed_start_date
 
         if new_end <= new_start:
@@ -542,8 +617,11 @@ async def update_planting(
                     tower_level=new_level,
                     start_date=new_start,
                     end_date=new_end,
+                    is_companion=new_companion,
                 )
-            elif (new_start, new_end) != (planting.start_date, planting.end_date):
+            elif (new_start, new_end, new_companion) != (
+                planting.start_date, planting.end_date, planting.is_companion
+            ):
                 await _check_overlap(
                     db=db,
                     user_id=user.id,
@@ -556,6 +634,7 @@ async def update_planting(
                     end_date=new_end,
                     tower_level=planting.tower_level,
                     exclude_planting_id=planting.id,
+                    is_companion=new_companion,
                 )
         except HTTPException as exc:
             raise ToolError(exc.detail) from exc
@@ -563,7 +642,8 @@ async def update_planting(
         if variety_id is not None:
             planting.variety_id = variety_id
         planting.start_date = new_start
-        planting.end_date = new_end
+        planting.set_end_date(new_end)
+        planting.is_companion = new_companion
         planting.seed_start_date = new_seed_start
         if planting_method is not None:
             planting.planting_method = planting_method

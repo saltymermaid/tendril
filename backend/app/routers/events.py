@@ -63,8 +63,9 @@ async def create_event(
         )
 
     if body.event_type == "harvest":
-        if not body.quantity or body.quantity <= 0:
-            raise HTTPException(status_code=400, detail="Harvest events require a positive quantity")
+        # The date alone is worth recording (it's when the planting started producing)
+        if body.quantity is not None and body.quantity <= 0:
+            raise HTTPException(status_code=400, detail="Harvest quantity must be positive")
         if body.unit and body.unit not in VALID_UNITS:
             raise HTTPException(
                 status_code=400,

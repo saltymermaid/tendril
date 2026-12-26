@@ -185,6 +185,8 @@ async def get_recommendations(
     # Filter future plantings to those occupying the target square
     next_deadline: date | None = None
     for p in future_plantings:
+        if p.is_companion:
+            continue  # Shares the square, so it isn't a deadline
         px, py, pw, ph = _footprint(p, is_tower)
         if px <= target_x < px + pw and py <= target_y < py + ph:
             if next_deadline is None or p.start_date < next_deadline:

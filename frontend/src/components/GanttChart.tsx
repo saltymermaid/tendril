@@ -50,6 +50,8 @@ export interface TimelinePlanting {
   /** for multi-square plantings, the actual width/height */
   square_width?: number
   square_height?: number
+  /** tucked in around another planting, sharing its square */
+  is_companion?: boolean
 }
 
 export interface ContainerInfo {
@@ -393,6 +395,17 @@ export function GanttChart({ plantings, containers, startDate, endDate, groupBy 
     }
   }
 
+  // Companions overlap the main planting's dates, so give each its own row under the square
+  squareRows = squareRows.flatMap(row => {
+    const main = row.plantingsForSquare.filter(p => !p.is_companion)
+    const companions = row.plantingsForSquare.filter(p => p.is_companion)
+    if (companions.length === 0) return [row]
+    return [
+      { ...row, plantingsForSquare: main },
+      ...companions.map(p => ({ ...row, label: `↳ ${row.label}`, plantingsForSquare: [p] })),
+    ]
+  })
+
   // ─── CONTAINER / NONE VIEW ────────────────────────────────────────────────
   type GroupedRow = { label: string; planting: TimelinePlanting }
   const plantingRows: (GroupedRow | { groupLabel: string })[] = []
@@ -503,7 +516,7 @@ export function GanttChart({ plantings, containers, startDate, endDate, groupBy 
       const isEmpty = squareRow.plantingsForSquare.length === 0
 
       renderedRows.push(
-        <g key={`sq-${squareRow.containerInfo.id}-${squareRow.squareX}-${squareRow.squareY}-${squareRow.towerLevel}`}>
+        <g key={`sq-${squareRow.containerInfo.id}-${squareRow.squareX}-${squareRow.squareY}-${squareRow.towerLevel}-${rowIdx}`}>
           {/* Row background */}
           <rect
             x={0} y={currentY}

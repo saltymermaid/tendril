@@ -19,6 +19,7 @@ class PlantingBase(BaseModel):
     planting_method: str | None = None  # direct_sow, transplant
     quantity: int | None = None
     start_id: int | None = None  # Plant Start this was transplanted from, if any
+    is_companion: bool = False  # Tucked in around another planting, sharing its square
 
 
 class PlantingCreate(PlantingBase):
@@ -36,6 +37,7 @@ class PlantingUpdate(BaseModel):
     seed_start_date: date | None = None
     planting_method: str | None = None
     quantity: int | None = None
+    is_companion: bool | None = None
     status: str | None = None  # not_started, in_progress, complete
     removal_reason: str | None = None
 
@@ -92,6 +94,10 @@ class PlantingResponse(BaseModel):
     quantity: int | None = None
     removal_reason: str | None = None
     start_id: int | None = None
+    is_companion: bool = False
+    estimated_end_date: date | None = None  # The estimate when it went in; end_date becomes the actual
+    first_harvest_date: date | None = None  # Earliest logged harvest event
+    days_to_first_harvest: int | None = None  # From seed; None if the seed date isn't known
 
     # Joined fields
     variety_name: str | None = None

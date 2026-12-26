@@ -30,6 +30,10 @@ interface PlantingDetail {
   planting_method: string | null
   quantity: number | null
   removal_reason: string | null
+  is_companion: boolean
+  estimated_end_date: string | null
+  first_harvest_date: string | null
+  days_to_first_harvest: number | null
   variety_name: string | null
   category_name: string | null
   category_color: string | null
@@ -94,6 +98,7 @@ export function PlantingDetailPage() {
   const [error, setError] = useState('')
   const [showRemoveModal, setShowRemoveModal] = useState(false)
   const [removalReason, setRemovalReason] = useState('')
+  const [removalDate, setRemovalDate] = useState(new Date().toISOString().split('T')[0])
   const [actionLoading, setActionLoading] = useState(false)
   // Set when "Plant Now" finds an earlier planting still growing on these squares
   const [stillGrowing, setStillGrowing] = useState<StillGrowing[] | null>(null)
@@ -202,7 +207,7 @@ export function PlantingDetailPage() {
       const res = await apiFetch(`/api/plantings/${id}/complete`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ removal_reason: removalReason }),
+        body: JSON.stringify({ removal_reason: removalReason, actual_end_date: removalDate || null }),
       })
       if (!res.ok) {
         const data = await res.json()
@@ -241,8 +246,8 @@ export function PlantingDetailPage() {
           square_x: planting.square_x,
           square_y: planting.square_y,
           tower_level: planting.tower_level,
-          quantity: parseInt(harvestQuantity) || 0,
-          unit: harvestUnit,
+          quantity: harvestQuantity ? parseInt(harvestQuantity) : null,
+          unit: harvestQuantity ? harvestUnit : null,
           notes: harvestNotes || null,
         }),
       })
@@ -256,6 +261,7 @@ export function PlantingDetailPage() {
       setHarvestNotes('')
       setHarvestDate(new Date().toISOString().split('T')[0])
       fetchEvents()
+      fetchPlanting() // First harvest may have changed
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to log harvest')
     } finally {
@@ -315,6 +321,7 @@ export function PlantingDetailPage() {
       const res = await apiFetch(`/api/events/${eventId}`, { method: 'DELETE' })
       if (!res.ok) throw new Error('Failed to delete event')
       fetchEvents()
+      fetchPlanting()
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to delete event')
     }
@@ -373,6 +380,7 @@ export function PlantingDetailPage() {
             </h2>
             <span className="text-muted">
               {planting.category_name} · {positionLabel}
+              {planting.is_companion ? ' · tucked in' : ''}
             </span>
           </div>
           <div className="page-header-actions">
@@ -488,9 +496,24 @@ export function PlantingDetailPage() {
           <div className="info-value">{planting.start_date}</div>
         </div>
         <div className="container-info-item">
-          <div className="info-label">End Date</div>
+          <div className="info-label">{planting.status === 'complete' ? 'Came Out' : 'Estimated End'}</div>
           <div className="info-value">{planting.end_date}</div>
         </div>
+        {planting.estimated_end_date && planting.estimated_end_date !== planting.end_date && (
+          <div className="container-info-item">
+            <div className="info-label">Original Estimate</div>
+            <div className="info-value">{planting.estimated_end_date}</div>
+          </div>
+        )}
+        {planting.first_harvest_date && (
+          <div className="container-info-item">
+            <div className="info-label">First Harvest</div>
+            <div className="info-value">
+              {planting.first_harvest_date}
+              {planting.days_to_first_harvest !== null && ` (${planting.days_to_first_harvest} days from seed)`}
+            </div>
+          </div>
+        )}
         <div className="container-info-item">
           <div className="info-label">Container</div>
           <div className="info-value">
@@ -527,13 +550,13 @@ export function PlantingDetailPage() {
       </div>
 
       {/* Harvest Summary */}
-      {events.filter(e => e.event_type === 'harvest').length > 0 && (
+      {events.some(e => e.event_type === 'harvest' && e.quantity) && (
         <div className="harvest-summary">
           <h3>🌾 Harvest Totals</h3>
           <div className="harvest-totals">
             {Object.entries(
               events
-                .filter(e => e.event_type === 'harvest')
+                .filter(e => e.event_type === 'harvest' && e.quantity)
                 .reduce((acc, e) => {
                   const unit = e.unit || 'count'
                   acc[unit] = (acc[unit] || 0) + (e.quantity || 0)
@@ -646,6 +669,19 @@ export function PlantingDetailPage() {
                   </button>
                 ))}
               </div>
+              <div className="form-group" style={{ marginTop: 'var(--space-3)' }}>
+                <label className="form-label">Date it came out</label>
+                <input
+                  type="date"
+                  className="form-input"
+                  min={planting.start_date}
+                  value={removalDate}
+                  onChange={e => setRemovalDate(e.target.value)}
+                  autoComplete="off"
+                  data-1p-ignore
+                  data-lpignore="true"
+                />
+              </div>
             </div>
             <div className="modal-actions">
               <button
@@ -677,14 +713,13 @@ export function PlantingDetailPage() {
             <form onSubmit={handleLogHarvest} style={{ marginTop: 'var(--space-2)' }}>
               <div className="planting-detail-body">
                 <div className="form-group">
-                  <label className="form-label">Quantity *</label>
+                  <label className="form-label">Quantity (optional)</label>
                   <input
                     type="number"
                     className="form-input"
                     min="1"
                     value={harvestQuantity}
                     onChange={e => setHarvestQuantity(e.target.value)}
-                    required
                     placeholder="How many?"
                     autoComplete="off"
                     data-1p-ignore
@@ -726,7 +761,7 @@ export function PlantingDetailPage() {
                 <button
                   type="submit"
                   className="btn btn-primary"
-                  disabled={!harvestQuantity || actionLoading}
+                  disabled={!harvestDate || actionLoading}
                 >
                   {actionLoading ? 'Saving...' : 'Log Harvest'}
                 </button>
