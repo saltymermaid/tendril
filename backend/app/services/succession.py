@@ -30,6 +30,12 @@ def shares_squares(a: Planting, b: Planting) -> bool:
     )
 
 
+def competes_for_squares(a: Planting, b: Planting) -> bool:
+    """Whether two plantings can't both be in the ground at once. Companions are tucked in
+    around whatever else is there, so only two main plantings compete for a square."""
+    return not a.is_companion and not b.is_companion and shares_squares(a, b)
+
+
 async def next_plantings_for_overdue(
     db: AsyncSession, plantings: list[Planting], on: date
 ) -> dict[int, Planting]:
@@ -55,7 +61,7 @@ async def next_plantings_for_overdue(
     nexts: dict[int, Planting] = {}
     for p in overdue:
         for candidate in planned:
-            if candidate.start_date >= p.start_date and shares_squares(p, candidate):
+            if candidate.start_date >= p.start_date and competes_for_squares(p, candidate):
                 nexts[p.id] = candidate
                 break
     return nexts

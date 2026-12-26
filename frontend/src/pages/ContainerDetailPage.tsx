@@ -49,6 +49,8 @@ interface PlantingData {
   status: string
   planting_method: string | null
   quantity: number | null
+  // Tucked in around another planting, sharing its square
+  is_companion: boolean
   variety_name: string | null
   category_name: string | null
   category_color: string | null
@@ -131,6 +133,9 @@ function statusLabel(status: string): string {
   }
 }
 
+// The square being planted; `companion` when tucking something in around what's there
+type SquareTarget = { x: number; y: number; towerLevel?: number; companion?: boolean }
+
 // A planned planting "Plant Now" is about to put in the ground
 type PlantingToActivate = { id: number; variety_name: string | null }
 
@@ -146,6 +151,33 @@ function nextUpInfo(p: PlantingData, asOf: string): { text: string; due: boolean
       : `Up next: ${name}, planned for ${p.next_planting.start_date}`,
     due,
   }
+}
+
+function mainFirst(plantings: PlantingData[]): PlantingData[] {
+  return [...plantings].sort((a, b) => Number(a.is_companion) - Number(b.is_companion))
+}
+
+// Small icons in the corner of a square for the companions tucked in around its main planting
+function CompanionBadges({ companions }: { companions: PlantingData[] }) {
+  if (!companions.length) return null
+  const names = companions.map(c => c.variety_name).join(', ')
+  return (
+    <span className="companion-badges" aria-label={`With ${names}`}>
+      {companions.map(c => (
+        <span
+          key={c.id}
+          className={`companion-badge ${c.status === 'not_started' ? 'not-started' : ''}`}
+          style={{ borderColor: c.category_color || undefined }}
+        >
+          {c.category_icon_svg ? (
+            <span dangerouslySetInnerHTML={{ __html: c.category_icon_svg }} />
+          ) : (
+            c.variety_name?.charAt(0)
+          )}
+        </span>
+      ))}
+    </span>
+  )
 }
 
 export function ContainerDetailPage() {
@@ -186,6 +218,7 @@ export function ContainerDetailPage() {
     quantity: '' as string,
     square_width: 1,
     square_height: 1,
+    is_companion: false,
   })
 
   // Auto-compute end_date from days_to_harvest, which is measured from seed —
@@ -229,6 +262,7 @@ export function ContainerDetailPage() {
     seed_start_date: '' as string,
     planting_method: '' as string,
     quantity: '' as string,
+    is_companion: false,
   })
   const [allContainers, setAllContainers] = useState<ContainerSummary[]>([])
   const [editError, setEditError] = useState('')
@@ -244,10 +278,10 @@ export function ContainerDetailPage() {
   const [recDate, setRecDate] = useState<string>(todayStr)
 
   // Square action chooser (plant vs recommend)
-  const [squareChooser, setSquareChooser] = useState<{ x: number; y: number; towerLevel?: number } | null>(null)
+  const [squareChooser, setSquareChooser] = useState<SquareTarget | null>(null)
 
   // Start-first picker (choose a started seedling, then land in the planting form pre-filled)
-  const [startPickerModal, setStartPickerModal] = useState<{ x: number; y: number; towerLevel?: number } | null>(null)
+  const [startPickerModal, setStartPickerModal] = useState<SquareTarget | null>(null)
   const [startPickerCategory, setStartPickerCategory] = useState<string | null>(null)
 
   const fetchContainer = useCallback(async () => {
@@ -364,20 +398,37 @@ export function ContainerDetailPage() {
     return container?.square_supports.find((s: SquareSupport) => s.square_x === x && s.square_y === y)
   }
 
-  function getPlantingAt(x: number, y: number): PlantingData | undefined {
-    // Backend already filters by as_of date; just match position
-    return plantings.find((p: PlantingData) => {
+  // Everything in a square, the main planting first and then any companions tucked in around it.
+  // Backend already filters by as_of date; just match position.
+  function getPlantingsAt(x: number, y: number): PlantingData[] {
+    return mainFirst(plantings.filter((p: PlantingData) => {
       const inX = x >= p.square_x && x < p.square_x + p.square_width
       const inY = y >= p.square_y && y < p.square_y + p.square_height
       return inX && inY
-    })
+    }))
   }
 
-  function getPlantingAtLevel(level: number, pocket: number): PlantingData | undefined {
-    // Backend already filters by as_of date; just match position
-    return plantings.find((p: PlantingData) => {
-      return p.tower_level === level && p.square_x === pocket
-    })
+  function getPlantingsAtLevel(level: number, pocket: number): PlantingData[] {
+    return mainFirst(plantings.filter((p: PlantingData) => p.tower_level === level && p.square_x === pocket))
+  }
+
+  // Other plantings sharing any of this one's squares
+  function getSquareMates(planting: PlantingData): PlantingData[] {
+    return mainFirst(plantings.filter((p: PlantingData) =>
+      p.id !== planting.id &&
+      p.tower_level === planting.tower_level &&
+      p.square_x < planting.square_x + planting.square_width &&
+      planting.square_x < p.square_x + p.square_width &&
+      p.square_y < planting.square_y + planting.square_height &&
+      planting.square_y < p.square_y + p.square_height
+    ))
+  }
+
+  function showPlanting(p: PlantingData) {
+    setSelectedPlanting(p)
+    setActivateError('')
+    setEditingPlanting(false)
+    setEditError('')
   }
 
   async function handleDeletePlanting() {
@@ -438,6 +489,7 @@ export function ContainerDetailPage() {
       seed_start_date: selectedPlanting.seed_start_date || '',
       planting_method: selectedPlanting.planting_method || '',
       quantity: selectedPlanting.quantity ? String(selectedPlanting.quantity) : '',
+      is_companion: selectedPlanting.is_companion,
     })
     setEditError('')
     setEditingPlanting(true)
@@ -485,6 +537,7 @@ export function ContainerDetailPage() {
         seed_start_date: editForm.seed_start_date || null,
         planting_method: editForm.planting_method || null,
         quantity: editForm.quantity ? Number(editForm.quantity) : null,
+        is_companion: editForm.is_companion,
       }
 
       const res = await apiFetch(`/api/plantings/${selectedPlanting.id}`, {
@@ -516,7 +569,7 @@ export function ContainerDetailPage() {
     }
   }
 
-  async function openPlantingModal(x: number, y: number, towerLevel?: number) {
+  async function openPlantingModal(x: number, y: number, towerLevel?: number, asCompanion = false) {
     setPlantingModal({ x, y, towerLevel })
     setPlantingError('')
     setSelectedVariety(null)
@@ -526,7 +579,7 @@ export function ContainerDetailPage() {
 
     // Compute smart default start_date:
     // If there are existing plantings at this square → later of (day after last end_date) or today
-    // If the square is empty → today
+    // If the square is empty, or this is a companion sharing it → today
     const todayStr = new Date().toISOString().split('T')[0]
     let defaultStartDate = todayStr
     try {
@@ -534,6 +587,7 @@ export function ContainerDetailPage() {
       if (res.ok) {
         const allPlantings: PlantingData[] = await res.json()
         const squarePlantings = allPlantings.filter(p => {
+          if (asCompanion || p.is_companion) return false
           if (towerLevel !== undefined) {
             return p.tower_level === towerLevel && p.square_x === x
           }
@@ -564,20 +618,21 @@ export function ContainerDetailPage() {
       quantity: '',
       square_width: 1,
       square_height: 1,
+      is_companion: asCompanion,
     })
     fetchVarietiesAndCategories()
     fetchPlantStarts()
   }
 
-  function openStartPicker(x: number, y: number, towerLevel?: number) {
-    setStartPickerModal({ x, y, towerLevel })
+  function openStartPicker(x: number, y: number, towerLevel?: number, companion = false) {
+    setStartPickerModal({ x, y, towerLevel, companion })
     setStartPickerCategory(null)
     fetchPlantStarts()
   }
 
-  async function chooseStart(s: PlantStart, modal: { x: number; y: number; towerLevel?: number }) {
+  async function chooseStart(s: PlantStart, modal: SquareTarget) {
     setStartPickerModal(null)
-    await openPlantingModal(modal.x, modal.y, modal.towerLevel)
+    await openPlantingModal(modal.x, modal.y, modal.towerLevel, modal.companion)
     // openPlantingModal fires its variety fetch without awaiting it — wait for it explicitly
     // here so the auto end-date effect has variety.days_to_harvest data by the time we set
     // selectedVariety below (it bails out silently if `varieties` is still empty).
@@ -608,6 +663,7 @@ export function ContainerDetailPage() {
         square_height: plantingForm.square_height,
         start_date: plantingForm.start_date,
         end_date: plantingForm.end_date,
+        is_companion: plantingForm.is_companion,
       }
 
       if (plantingModal.towerLevel !== undefined) {
@@ -687,6 +743,7 @@ export function ContainerDetailPage() {
     // Find the latest end_date of any planting occupying this square (or tower pocket)
     let maxEnd = todayStr
     for (const p of plantings) {
+      if (p.is_companion) continue
       if (towerLevel !== undefined && p.tower_level !== towerLevel) continue
       const inX = x >= p.square_x && x < p.square_x + p.square_width
       const inY = y >= p.square_y && y < p.square_y + p.square_height
@@ -728,12 +785,9 @@ export function ContainerDetailPage() {
   }
 
   function handleSquareClick(x: number, y: number) {
-    const planting = getPlantingAt(x, y)
+    const [planting] = getPlantingsAt(x, y)
     if (planting) {
-      setSelectedPlanting(planting)
-      setActivateError('')
-      setEditingPlanting(false)
-      setEditError('')
+      showPlanting(planting)
       setSupportMenu(null)
     } else {
       setSquareChooser({ x, y })
@@ -881,7 +935,8 @@ export function ContainerDetailPage() {
                 <div className="grid-row-label">{ROW_LABELS[y]}</div>
                 {Array.from({ length: container.width || 0 }).map((_, x) => {
                   const support = getSupportAt(x, y)
-                  const planting = getPlantingAt(x, y)
+                  // A companion on its own shows like any other planting
+                  const [planting, ...companions] = getPlantingsAt(x, y)
                   const isMenuOpen = supportMenu?.x === x && supportMenu?.y === y
                   const isMulti = planting
                     ? planting.square_width > 1 || planting.square_height > 1
@@ -920,6 +975,7 @@ export function ContainerDetailPage() {
                       title={
                         planting
                           ? `${planting.variety_name} · ${statusLabel(planting.status)}${planting.overdue ? ' (past estimated end)' : ''}`
+                            + companions.map(c => `\nWith ${c.variety_name}`).join('')
                             + (nextUp ? `\n${nextUp.text}` : '')
                           : `${ROW_LABELS[y]}${x + 1}${support ? ` — ${support.support_type}` : ' — empty'}`
                       }
@@ -935,6 +991,7 @@ export function ContainerDetailPage() {
                           dangerouslySetInnerHTML={{ __html: planting.category_icon_svg }}
                         />
                       )}
+                      <CompanionBadges companions={companions} />
                       {!planting && support && (
                         <span className="support-icon">{SUPPORT_ICONS[support.support_type] || '🔧'}</span>
                       )}
@@ -964,6 +1021,7 @@ export function ContainerDetailPage() {
             <span className="legend-item"><span className="legend-swatch in-progress" /> Growing</span>
             <span className="legend-item"><span className="legend-swatch complete" /> Complete</span>
             <span className="legend-item"><span className="next-up-badge legend">🌱</span> Next planting waiting</span>
+            <span className="legend-item"><span className="companion-badge legend" /> Tucked in</span>
           </div>
         </div>
       )}
@@ -981,7 +1039,7 @@ export function ContainerDetailPage() {
                 <h4>Level {level + 1}</h4>
                 <div className="tower-pockets">
                   {Array.from({ length: container.pockets_per_level || 0 }).map((_, pocket) => {
-                    const planting = getPlantingAtLevel(level, pocket)
+                    const [planting, ...companions] = getPlantingsAtLevel(level, pocket)
                     const nextUp = planting ? nextUpInfo(planting, selectedDate) : null
                     return (
                       <div
@@ -995,17 +1053,16 @@ export function ContainerDetailPage() {
                         style={planting ? { backgroundColor: (planting.category_color || '#86efac') + '40', borderColor: planting.category_color || undefined } : undefined}
                         onClick={() => {
                           if (planting) {
-                            setSelectedPlanting(planting)
-                            setActivateError('')
-                            setEditingPlanting(false)
-                            setEditError('')
+                            showPlanting(planting)
                           } else {
                             setSquareChooser({ x: pocket, y: 0, towerLevel: level })
                           }
                         }}
                         title={
                           planting
-                            ? (planting.variety_name || '') + (nextUp ? `\n${nextUp.text}` : '')
+                            ? (planting.variety_name || '')
+                              + companions.map(c => `\nWith ${c.variety_name}`).join('')
+                              + (nextUp ? `\n${nextUp.text}` : '')
                             : `Pocket ${pocket + 1}`
                         }
                       >
@@ -1019,6 +1076,7 @@ export function ContainerDetailPage() {
                         ) : (
                           <span className="pocket-label">{pocket + 1}</span>
                         )}
+                        <CompanionBadges companions={companions} />
                       </div>
                     )
                   })}
@@ -1051,6 +1109,7 @@ export function ContainerDetailPage() {
                     {p.square_width > 1 || p.square_height > 1
                       ? ` (${p.square_width}×${p.square_height})`
                       : ''}
+                    {p.is_companion ? ' · tucked in' : ''}
                   </span>
                 </div>
                 <div className="planting-list-dates">
@@ -1071,7 +1130,7 @@ export function ContainerDetailPage() {
           <div className="modal-content" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>
-                🌱 New Planting —{' '}
+                🌱 {plantingForm.is_companion ? 'Tuck In' : 'New Planting'} —{' '}
                 {plantingModal.towerLevel !== undefined
                   ? `Level ${plantingModal.towerLevel + 1}, Pocket ${plantingModal.x + 1}`
                   : `${ROW_LABELS[plantingModal.y]}${plantingModal.x + 1}`}
@@ -1264,6 +1323,18 @@ export function ContainerDetailPage() {
                     data-lpignore="true"
                   />
                 </div>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">
+                  <input
+                    type="checkbox"
+                    checked={plantingForm.is_companion}
+                    onChange={(e) => setPlantingForm({ ...plantingForm, is_companion: e.target.checked })}
+                    style={{ marginRight: 'var(--space-2)' }}
+                  />
+                  Tucked in around another plant (shares its square)
+                </label>
               </div>
 
               {plantingForm.planting_method === 'transplant' && matchingStarts.length > 0 && (
@@ -1478,6 +1549,18 @@ export function ContainerDetailPage() {
                   </div>
                 </div>
 
+                <div className="form-group">
+                  <label className="form-label">
+                    <input
+                      type="checkbox"
+                      checked={editForm.is_companion}
+                      onChange={(e) => setEditForm({ ...editForm, is_companion: e.target.checked })}
+                      style={{ marginRight: 'var(--space-2)' }}
+                    />
+                    Tucked in around another plant (shares its square)
+                  </label>
+                </div>
+
                 {editError && <div className="form-message error">{editError}</div>}
 
                 <div className="modal-actions">
@@ -1558,6 +1641,21 @@ export function ContainerDetailPage() {
                         <span className="detail-value">{selectedPlanting.quantity}</span>
                       </div>
                     )}
+                    {getSquareMates(selectedPlanting).length > 0 && (
+                      <div className="square-mates">
+                        <span className="detail-label">Also in this space</span>
+                        {getSquareMates(selectedPlanting).map(p => (
+                          <button key={p.id} className="square-mate" onClick={() => showPlanting(p)}>
+                            <span
+                              className="planting-color-dot"
+                              style={{ backgroundColor: p.category_color || '#ccc' }}
+                            />
+                            <span className="square-mate-name">{p.variety_name}</span>
+                            <span className="text-muted">{p.is_companion ? 'Tucked in' : 'Main plant'} ›</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1617,6 +1715,22 @@ export function ContainerDetailPage() {
                     ➕ Plan Next
                   </button>
                   <button
+                    className="btn btn-outline-dark"
+                    title="Add something small in the same square, like chives around a tomato"
+                    onClick={() => {
+                      const p = selectedPlanting
+                      setSelectedPlanting(null)
+                      setSquareChooser({
+                        x: p.square_x,
+                        y: p.square_y ?? 0,
+                        towerLevel: p.tower_level ?? undefined,
+                        companion: true,
+                      })
+                    }}
+                  >
+                    🌿 Tuck In
+                  </button>
+                  <button
                     className="btn btn-danger"
                     onClick={handleDeletePlanting}
                     disabled={deletingPlanting}
@@ -1646,9 +1760,9 @@ export function ContainerDetailPage() {
               <button
                 className="square-chooser-btn"
                 onClick={() => {
-                  const { x, y, towerLevel } = squareChooser
+                  const { x, y, towerLevel, companion } = squareChooser
                   setSquareChooser(null)
-                  openStartPicker(x, y, towerLevel)
+                  openStartPicker(x, y, towerLevel, companion)
                 }}
               >
                 <span className="chooser-icon">🌿</span>
@@ -1658,27 +1772,29 @@ export function ContainerDetailPage() {
               <button
                 className="square-chooser-btn"
                 onClick={() => {
-                  const { x, y, towerLevel } = squareChooser
+                  const { x, y, towerLevel, companion } = squareChooser
                   setSquareChooser(null)
-                  openPlantingModal(x, y, towerLevel)
+                  openPlantingModal(x, y, towerLevel, companion)
                 }}
               >
                 <span className="chooser-icon">🌱</span>
                 <span className="chooser-label">Plant Something</span>
                 <span className="chooser-desc">Choose a variety and plant it here</span>
               </button>
-              <button
-                className="square-chooser-btn"
-                onClick={() => {
-                  const { x, y, towerLevel } = squareChooser
-                  setSquareChooser(null)
-                  fetchRecommendations(x, y, towerLevel)
-                }}
-              >
-                <span className="chooser-icon">💡</span>
-                <span className="chooser-label">What Can I Plant Here?</span>
-                <span className="chooser-desc">Get recommendations based on season & companions</span>
-              </button>
+              {!squareChooser.companion && (
+                <button
+                  className="square-chooser-btn"
+                  onClick={() => {
+                    const { x, y, towerLevel } = squareChooser
+                    setSquareChooser(null)
+                    fetchRecommendations(x, y, towerLevel)
+                  }}
+                >
+                  <span className="chooser-icon">💡</span>
+                  <span className="chooser-label">What Can I Plant Here?</span>
+                  <span className="chooser-desc">Get recommendations based on season & companions</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

@@ -27,7 +27,7 @@ from app.schemas.planting import (
     PlantingUpdate,
 )
 from app.services.lifecycle import compute_lifecycle_phase, _avg_days
-from app.services.succession import is_overdue, next_plantings_for_overdue, shares_squares
+from app.services.succession import competes_for_squares, is_overdue, next_plantings_for_overdue
 
 router = APIRouter(prefix="/api/plantings", tags=["plantings"])
 
@@ -98,6 +98,10 @@ def _planting_to_response(
         quantity=p.quantity,
         removal_reason=p.removal_reason,
         start_id=p.start_id,
+        is_companion=p.is_companion,
+        estimated_end_date=p.estimated_end_date,
+        first_harvest_date=p.first_harvest_date,
+        days_to_first_harvest=p.days_to_first_harvest,
         variety_name=variety_name,
         category_name=category_name,
         category_color=category_color,
@@ -198,6 +202,7 @@ async def _check_overlap(
     end_date: date,
     tower_level: int | None = None,
     exclude_planting_id: int | None = None,
+    is_companion: bool = False,
 ) -> None:
     """Check for overlapping plantings on the same squares in the same date range.
 
@@ -205,7 +210,11 @@ async def _check_overlap(
     (square_x + square_width - 1, square_y + square_height - 1).
     Two plantings overlap if their square ranges intersect AND their date ranges overlap.
     For towers, pass tower_level — pockets only collide within the same level.
+    Companions share squares, so they never collide with anything.
     """
+    if is_companion:
+        return
+
     query = select(Planting).where(
         Planting.user_id == user_id,
         Planting.container_id == container_id,
@@ -220,12 +229,15 @@ async def _check_overlap(
     existing_plantings = result.scalars().all()
 
     for existing in existing_plantings:
+        if existing.is_companion:
+            continue
         if _occupies_same_squares(existing, square_x, square_y, square_width, square_height, tower_level):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Overlap with existing planting (id={existing.id}) "
                 f"at ({existing.square_x},{existing.square_y}) "
-                f"from {existing.start_date} to {existing.end_date}",
+                f"from {existing.start_date} to {existing.end_date}. "
+                "To grow both in the same square, mark one as a companion.",
             )
 
 
@@ -288,11 +300,12 @@ async def move_planting_in_place(
     tower_level: int | None,
     start_date: date | None = None,
     end_date: date | None = None,
+    is_companion: bool | None = None,
 ) -> None:
     """Move a planting to a different square/pocket, optionally in a different container,
     keeping its footprint (width/height). Allowed in any status — it's a correction of where
     something was recorded, not a transplant. Bounds and overlap are checked at the new spot
-    (against start_date/end_date if the caller is changing them too), and the planting's own
+    (against start_date/end_date/is_companion if the caller is changing them too), and the planting's own
     events, journal notes, and tasks follow it so its history stays attached to the right spot.
 
     Shared by the REST update route and the MCP move/update tools. Does not commit.
@@ -319,6 +332,7 @@ async def move_planting_in_place(
         end_date=end_date or planting.end_date,
         tower_level=tower_level,
         exclude_planting_id=planting.id,
+        is_companion=planting.is_companion if is_companion is None else is_companion,
     )
 
     for model in (Event, JournalNote):
@@ -346,8 +360,8 @@ async def move_planting_in_place(
 
 
 async def _still_growing_on(db: AsyncSession, planting: Planting, on: date) -> list[Planting]:
-    """in_progress plantings sharing any of `planting`'s squares that went in on or before
-    `on`. Their end_date is only an estimate, so they're still there until completed."""
+    """in_progress plantings competing for any of `planting`'s squares (companions don't)
+    that went in on or before `on`. Their end_date is only an estimate, so they're still there until completed."""
     result = await db.execute(
         select(Planting)
         .options(selectinload(Planting.variety))
@@ -359,7 +373,7 @@ async def _still_growing_on(db: AsyncSession, planting: Planting, on: date) -> l
             Planting.id != planting.id,
         )
     )
-    return [p for p in result.scalars().all() if shares_squares(p, planting)]
+    return [p for p in result.scalars().all() if competes_for_squares(p, planting)]
 
 
 async def activate_planting_in_place(
@@ -437,6 +451,7 @@ async def activate_planting_in_place(
             end_date=planting.end_date,
             tower_level=planting.tower_level,
             exclude_planting_id=planting.id,
+            is_companion=planting.is_companion,
         )
         planting.start_date = actual_start
 
@@ -512,6 +527,7 @@ async def create_planting(
         start_date=body.start_date,
         end_date=body.end_date,
         tower_level=body.tower_level,
+        is_companion=body.is_companion,
     )
 
     seed_start_date = body.seed_start_date
@@ -541,6 +557,8 @@ async def create_planting(
         planting_method=body.planting_method,
         quantity=body.quantity,
         start_id=body.start_id,
+        is_companion=body.is_companion,
+        estimated_end_date=body.end_date,
         status="not_started",
     )
     db.add(planting)
@@ -629,6 +647,7 @@ async def get_timeline(
             "square_width": p.square_width,
             "square_height": p.square_height,
             "tower_level": p.tower_level,
+            "is_companion": p.is_companion,
         })
 
     return {
@@ -736,6 +755,9 @@ async def update_planting(
     new_start = update_data.get("start_date", planting.start_date)
     new_end = update_data.get("end_date", planting.end_date)
     new_seed_start = update_data.get("seed_start_date", planting.seed_start_date)
+    if update_data.get("is_companion", False) is None:
+        del update_data["is_companion"]
+    new_companion = update_data.get("is_companion", planting.is_companion)
     if new_end <= new_start:
         raise HTTPException(status_code=400, detail="end_date must be after start_date")
     if new_seed_start and new_seed_start > new_start:
@@ -773,8 +795,9 @@ async def update_planting(
             tower_level=new_level,
             start_date=new_start,
             end_date=new_end,
+            is_companion=new_companion,
         )
-    elif "start_date" in update_data or "end_date" in update_data:
+    elif update_data.keys() & {"start_date", "end_date", "is_companion"}:
         await _check_overlap(
             db=db,
             user_id=current_user.id,
@@ -787,11 +810,14 @@ async def update_planting(
             end_date=new_end,
             tower_level=planting.tower_level,
             exclude_planting_id=planting.id,
+            is_companion=new_companion,
         )
 
     if "quantity" in update_data:
         await _rebalance_plant_start(db, planting, update_data["quantity"])
 
+    if "end_date" in update_data:
+        planting.set_end_date(update_data.pop("end_date"))
     for key, value in update_data.items():
         setattr(planting, key, value)
 

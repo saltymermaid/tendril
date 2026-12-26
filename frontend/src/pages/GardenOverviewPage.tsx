@@ -9,6 +9,7 @@ interface OverviewPlanting {
   square_width: number
   square_height: number
   tower_level: number | null
+  is_companion: boolean
   status: string
   variety_name: string | null
   category_name: string | null
@@ -30,6 +31,10 @@ interface OverviewContainer {
 }
 
 const ROW_LABELS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+
+function mainFirst(plantings: OverviewPlanting[]): OverviewPlanting[] {
+  return [...plantings].sort((a, b) => Number(a.is_companion) - Number(b.is_companion))
+}
 
 export function GardenOverviewPage() {
   const [containers, setContainers] = useState<OverviewContainer[]>([])
@@ -66,16 +71,17 @@ export function GardenOverviewPage() {
     setSelectedDate(new Date().toISOString().split('T')[0])
   }
 
-  function getPlantingAt(container: OverviewContainer, x: number, y: number): OverviewPlanting | undefined {
-    return container.plantings.find(p => {
+  // Everything in a square, main planting first and then companions tucked in around it
+  function getPlantingsAt(container: OverviewContainer, x: number, y: number): OverviewPlanting[] {
+    return mainFirst(container.plantings.filter(p => {
       const inX = x >= p.square_x && x < p.square_x + p.square_width
       const inY = y >= p.square_y && y < p.square_y + p.square_height
       return inX && inY
-    })
+    }))
   }
 
-  function getPlantingAtLevel(container: OverviewContainer, level: number, pocket: number): OverviewPlanting | undefined {
-    return container.plantings.find(p => p.tower_level === level && p.square_x === pocket)
+  function getPlantingsAtLevel(container: OverviewContainer, level: number, pocket: number): OverviewPlanting[] {
+    return mainFirst(container.plantings.filter(p => p.tower_level === level && p.square_x === pocket))
   }
 
   if (loading) {
@@ -158,7 +164,8 @@ export function GardenOverviewPage() {
               }}>
                 {Array.from({ length: (c.height || 0) }).map((_, y) =>
                   Array.from({ length: (c.width || 0) }).map((_, x) => {
-                    const planting = getPlantingAt(c, x, y)
+                    const inSquare = getPlantingsAt(c, x, y)
+                    const planting = inSquare[0]
                     return (
                       <div
                         key={`${x}-${y}`}
@@ -168,7 +175,7 @@ export function GardenOverviewPage() {
                           borderColor: planting.category_color || undefined,
                         } : undefined}
                         title={planting
-                          ? `${ROW_LABELS[y]}${x + 1}: ${planting.variety_name}`
+                          ? `${ROW_LABELS[y]}${x + 1}: ${inSquare.map(p => p.variety_name).join(' + ')}`
                           : `${ROW_LABELS[y]}${x + 1}: empty`
                         }
                       />
@@ -184,7 +191,8 @@ export function GardenOverviewPage() {
                 {Array.from({ length: (c.levels || 0) }).map((_, level) => (
                   <div key={level} className="mini-tower-level">
                     {Array.from({ length: (c.pockets_per_level || 0) }).map((_, pocket) => {
-                      const planting = getPlantingAtLevel(c, level, pocket)
+                      const inPocket = getPlantingsAtLevel(c, level, pocket)
+                      const planting = inPocket[0]
                       return (
                         <div
                           key={pocket}
@@ -194,7 +202,7 @@ export function GardenOverviewPage() {
                             borderColor: planting.category_color || undefined,
                           } : undefined}
                           title={planting
-                            ? `L${level + 1}P${pocket + 1}: ${planting.variety_name}`
+                            ? `L${level + 1}P${pocket + 1}: ${inPocket.map(p => p.variety_name).join(' + ')}`
                             : `L${level + 1}P${pocket + 1}: empty`
                           }
                         />

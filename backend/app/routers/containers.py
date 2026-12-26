@@ -109,6 +109,7 @@ async def containers_overview(
                 "square_width": p.square_width,
                 "square_height": p.square_height,
                 "tower_level": p.tower_level,
+                "is_companion": p.is_companion,
                 "status": p.status,
                 "variety_name": variety.name if variety else None,
                 "category_name": category.name if category else None,

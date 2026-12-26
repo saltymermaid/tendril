@@ -2,10 +2,11 @@
 
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, ForeignKey, Integer, String, Text, func
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy import Date, DateTime, ForeignKey, Integer, String, Text, func, select
+from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 
 from app.database import Base
+from app.models.planting import Planting
 
 
 class Event(Base):
@@ -41,8 +42,18 @@ class Event(Base):
     # Relationships
     user: Mapped["User"] = relationship(back_populates="events")  # noqa: F821
     container: Mapped["Container"] = relationship()  # noqa: F821
-    planting: Mapped["Planting"] = relationship(back_populates="events")  # noqa: F821
+    planting: Mapped["Planting"] = relationship(back_populates="events")
     variety: Mapped["Variety"] = relationship()  # noqa: F821
 
     def __repr__(self) -> str:
         return f"<Event(id={self.id}, type='{self.event_type}', date={self.date})>"
+
+
+# Date of a planting's earliest harvest event, loaded with every Planting. Defined here because
+# it needs both tables.
+Planting.first_harvest_date = column_property(
+    select(func.min(Event.date))
+    .where(Event.planting_id == Planting.id, Event.event_type == "harvest")
+    .correlate_except(Event)
+    .scalar_subquery()
+)

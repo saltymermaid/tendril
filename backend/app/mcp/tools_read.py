@@ -404,6 +404,10 @@ def _planting_dict(p: Planting, next_planting: Planting | None = None) -> dict:
         "quantity": p.quantity,
         "removal_reason": p.removal_reason,
         "start_id": p.start_id,
+        "is_companion": p.is_companion,
+        "estimated_end_date": _iso(p.estimated_end_date),
+        "first_harvest_date": _iso(p.first_harvest_date),
+        "days_to_first_harvest": p.days_to_first_harvest,
         "lifecycle": lifecycle,
         "overdue": is_overdue(p, date.today()),
         "next_planting": {
@@ -430,7 +434,13 @@ async def list_plantings(
 
     end_date is only an estimate: an in_progress planting stays in the ground, holding its
     squares, until it's completed. `overdue` is true once it's past end_date, and
-    `next_planting` then names the planned planting waiting for its squares, if any."""
+    `next_planting` then names the planned planting waiting for its squares, if any.
+
+    is_companion plantings are tucked in around another one, so a square can hold a main
+    planting plus companions. To compare plan with reality: estimated_end_date is the estimate
+    from when it went in (end_date is the actual removal once complete), first_harvest_date is
+    the earliest logged harvest, and days_to_first_harvest counts from seed, like a variety's
+    days_to_harvest (null if the seed date is unknown)."""
     async with async_session() as db:
         user = await get_mcp_user(db)
         stmt = (

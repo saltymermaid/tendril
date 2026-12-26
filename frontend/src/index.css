@@ -2299,6 +2299,74 @@ select.form-input {
   position: relative;
 }
 
+/* Companions tucked in around a square's main planting */
+.companion-badges {
+  position: absolute;
+  bottom: -5px;
+  left: -5px;
+  display: flex;
+  gap: 2px;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.companion-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--color-surface);
+  border: 2px solid var(--color-green-400);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.companion-badge.not-started {
+  border-style: dashed;
+}
+
+.companion-badge.legend {
+  width: 16px;
+  height: 16px;
+}
+
+.companion-badge > span {
+  display: flex;
+}
+
+.companion-badge svg {
+  width: 15px;
+  height: 15px;
+}
+
+.square-mates {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.square-mate {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.square-mate-name {
+  flex: 1;
+}
+
 .next-up-note {
   grid-column: 1 / -1;
   padding: var(--space-2) var(--space-3);
